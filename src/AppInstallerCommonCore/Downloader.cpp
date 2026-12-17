@@ -459,8 +459,27 @@ namespace AppInstaller::Utility
                 return {};
             }
 
+            // Waiting for a full-sized read can hide network progress while WinINet
+            // fills its buffer. Wait for available data, then read at most that amount.
+            DWORD available = 0;
             asyncContext.Reset();
-            if (!InternetReadFile(urlFile.get(), buffer.get(), bufferSize, &bytesRead))
+            if (!InternetQueryDataAvailable(urlFile.get(), &available, 0, 0) &&
+                !asyncContext.WaitForCompletion(GetLastError(), progress))
+            {
+                AICLI_LOG(Core, Info, << "Download cancelled.");
+                return {};
+            }
+
+            if (progress.IsCancelledBy(CancelReason::Any))
+            {
+                AICLI_LOG(Core, Info, << "Download cancelled.");
+                return {};
+            }
+
+            asyncContext.Reset();
+            // A one-byte read confirms EOF without waiting for a full buffer.
+            const DWORD readSize = std::clamp<DWORD>(available, 1, bufferSize);
+            if (!InternetReadFile(urlFile.get(), buffer.get(), readSize, &bytesRead))
             {
                 if (!asyncContext.WaitForCompletion(GetLastError(), progress))
                 {
