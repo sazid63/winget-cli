@@ -345,6 +345,12 @@ namespace AppInstaller::Utility
 
         std::string currentUrl = url;
         wil::unique_hinternet urlFile;
+        constexpr DWORD bufferSize = 1024 * 1024; // 1MB
+        auto buffer = std::make_unique<BYTE[]>(bufferSize);
+        INTERNET_BUFFERSA readBuffer{};
+        readBuffer.dwStructSize = sizeof(readBuffer);
+        readBuffer.lpvBuffer = buffer.get();
+        // Keep both buffers alive until the asynchronous context has closed.
         WinINetAsyncContext asyncContext{ session, urlFile };
         const DWORD_PTR requestContext = reinterpret_cast<DWORD_PTR>(&asyncContext);
         DWORD requestStatus = 0;
@@ -445,9 +451,6 @@ namespace AppInstaller::Utility
         // Setup hash engine
         SHA256 hashEngine;
 
-        const int bufferSize = 1024 * 1024; // 1MB
-        auto buffer = std::make_unique<BYTE[]>(bufferSize);
-
         DWORD bytesRead = 0;
         LONGLONG bytesDownloaded = 0;
 
@@ -459,8 +462,10 @@ namespace AppInstaller::Utility
                 return {};
             }
 
+            // Complete the read as soon as data is available rather than waiting for a full buffer.
+            readBuffer.dwBufferLength = bufferSize;
             asyncContext.Reset();
-            if (!InternetReadFile(urlFile.get(), buffer.get(), bufferSize, &bytesRead))
+            if (!InternetReadFileExA(urlFile.get(), &readBuffer, IRF_ASYNC | IRF_NO_WAIT, 0))
             {
                 if (!asyncContext.WaitForCompletion(GetLastError(), progress))
                 {
@@ -469,6 +474,7 @@ namespace AppInstaller::Utility
                 }
             }
 
+            bytesRead = readBuffer.dwBufferLength;
             hashEngine.Add(buffer.get(), bytesRead);
 
             dest.write((char*)buffer.get(), bytesRead);

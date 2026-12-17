@@ -918,6 +918,55 @@ TEST_CASE("WinINetInstallerNoProgressTimeout", "[Downloader]")
     }
 }
 
+TEST_CASE("WinINetInstallerSlowDownloadKeepsMakingProgress", "[Downloader]")
+{
+    TestCommon::TestUserSettings settings;
+    settings.Set<Settings::Setting::NetworkDownloader>(Settings::InstallerDownloader::WinInet);
+    auto originalProxy = Settings::Network().GetProxyUri();
+    Settings::Network().SetProxyUri(std::nullopt);
+    auto restoreProxy = wil::scope_exit([&] { Settings::Network().SetProxyUri(originalProxy); });
+
+    constexpr auto Timeout = 1500ms;
+    constexpr auto ChunkInterval = 250ms;
+    constexpr size_t ChunkCount = 9;
+    constexpr size_t ChunkSize = 2048;
+    static_assert(ChunkInterval < Timeout);
+    static_assert(ChunkInterval * (ChunkCount - 1) > Timeout);
+    const ScopedWinINetNoProgressTimeout timeout{ Timeout };
+
+    std::string expected;
+    for (size_t i = 0; i < ChunkCount; ++i)
+    {
+        expected.append(ChunkSize, static_cast<char>('a' + i));
+    }
+
+    LoopbackHttpServer server([&](const auto& request)
+        {
+            LoopbackHttpServer::Send(request, "HTTP/1.1 200 OK\r\nContent-Length: " +
+                std::to_string(expected.size()) + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+
+            const std::string_view bytes{ expected };
+            for (size_t i = 0; i < ChunkCount; ++i)
+            {
+                if (i != 0)
+                {
+                    std::this_thread::sleep_for(ChunkInterval);
+                }
+                LoopbackHttpServer::Send(request, bytes.substr(i * ChunkSize, ChunkSize));
+            }
+            return std::string{};
+        });
+
+    ProgressCallback callback;
+    std::ostringstream output;
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = DownloadToStream(server.Url("127.0.0.1", "/slow"), output, DownloadType::Installer, callback);
+    REQUIRE(std::chrono::steady_clock::now() - start > Timeout);
+    REQUIRE(output.str() == expected);
+    REQUIRE(result.SizeInBytes == expected.size());
+    REQUIRE(SHA256::AreEqual(result.Sha256Hash, SHA256::ComputeHash(expected)));
+}
+
 TEST_CASE("AuthenticatedDownloadRedirectHttpsTransport", "[Downloader][.LocalhostWebServer]")
 {
     const std::string headersUrl = "https://localhost:5001/DownloadHeaders";
