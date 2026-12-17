@@ -1,0 +1,55 @@
+name: WinGet 6731 isolated validation
+on:
+  push:
+    branches: [ci/winget-6731-slow-progress]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify source and runner toolchain
+        shell: pwsh
+        run: |
+          git rev-parse HEAD
+          git rev-parse HEAD^
+          git diff --name-only HEAD^ HEAD
+          dotnet --list-sdks
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $ms = & $vswhere -latest -version '[18.0,19.0)' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\amd64\MSBuild.exe' | Select-Object -First 1
+          if (!$ms) { throw 'VS 2026 MSBuild missing' }
+          "WINGET_MSBUILD=$ms" >> $env:GITHUB_ENV
+          & $ms -version
+          $sdk = Join-Path "${env:ProgramFiles(x86)}" 'Windows Kits\10\Include\10.0.26100.0'
+          if (!(Test-Path -LiteralPath $sdk)) { throw 'Windows SDK 26100 missing' }
+      - name: Restore WinGet dependencies
+        shell: pwsh
+        run: |
+          nuget restore src\AppInstallerCLI.sln -ConfigFile src\nuget.config -NonInteractive -MSBuildPath (Split-Path $env:WINGET_MSBUILD)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($project in (Get-ChildItem src -Recurse -Filter *.wapproj)) {
+            nuget restore $project.FullName -ConfigFile src\nuget.config -NonInteractive -MSBuildPath (Split-Path $env:WINGET_MSBUILD)
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          foreach ($project in (Get-ChildItem src -Recurse -Filter *.csproj)) {
+            dotnet restore $project.FullName --configfile src\nuget.config /p:Platform=x64
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          .\tools\Initialize-Vcpkg.ps1 -Triplet x64-release
+      - name: Build WinGet x64 release
+        shell: pwsh
+        run: |
+          & $env:WINGET_MSBUILD src\AppInstallerCLI.sln /m /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:AppxBundlePlatforms=x64 /p:AppxBundle=Always /p:UapAppxPackageBuildMode=SideloadOnly /p:AppxPackageSigningEnabled=false /p:WingetDisableIncrementalLinkTimeCodeGeneration=true /p:VcpkgManifestInstall=false
+          exit $LASTEXITCODE
+      - name: Run timeout and cancellation regression tests
+        shell: pwsh
+        run: |
+          $test = 'src\x64\Release\AppInstallerCLITests\AppInstallerCLITests.exe'
+          if (!(Test-Path -LiteralPath $test)) { throw 'WinGet test executable missing' }
+          & $test 'WinINetInstallerSlowDownloadKeepsMakingProgress,WinINetInstallerNoProgressTimeout,AuthenticatedDownloadRedirectInstallerRouting' -s -d yes
+          exit $LASTEXITCODE
