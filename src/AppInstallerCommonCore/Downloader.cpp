@@ -486,36 +486,30 @@ namespace AppInstaller::Utility
                 return {};
             }
 
-            // Do not wait for WinINet to fill the buffer on a slow connection.
-            // An asynchronous completion without bytes is not EOF; try again.
-            for (;;)
+            // Drain available data in bulk without waiting to fill the buffer.
+            readBuffer.dwBufferLength = bufferSize;
+            asyncContext.Reset();
+            if (!InternetReadFileExA(urlFile.get(), &readBuffer, IRF_ASYNC | IRF_NO_WAIT, 0) &&
+                !asyncContext.WaitForCompletion(GetLastError(), progress))
             {
-                if (progress.IsCancelledBy(CancelReason::Any))
-                {
-                    AICLI_LOG(Core, Info, << "Download cancelled.");
-                    return {};
-                }
-
-                readBuffer.dwBufferLength = bufferSize;
-                asyncContext.Reset();
-                if (InternetReadFileExA(urlFile.get(), &readBuffer, IRF_ASYNC | IRF_NO_WAIT, 0))
-                {
-                    break;
-                }
-
-                if (!asyncContext.WaitForCompletion(GetLastError(), progress))
-                {
-                    AICLI_LOG(Core, Info, << "Download cancelled.");
-                    return {};
-                }
-
-                if (readBuffer.dwBufferLength != 0)
-                {
-                    break;
-                }
+                AICLI_LOG(Core, Info, << "Download cancelled.");
+                return {};
             }
 
             bytesRead = readBuffer.dwBufferLength;
+            if (bytesRead == 0)
+            {
+                // A nonwaiting read can return zero while the response is still open.
+                // Wait for one byte or EOF so progress and cancellation are measured
+                // without waiting for an entire buffer or polling an empty stream.
+                asyncContext.Reset();
+                if (!InternetReadFile(urlFile.get(), buffer.get(), 1, &bytesRead) &&
+                    !asyncContext.WaitForCompletion(GetLastError(), progress))
+                {
+                    AICLI_LOG(Core, Info, << "Download cancelled.");
+                    return {};
+                }
+            }
 
             hashEngine.Add(buffer.get(), bytesRead);
 
