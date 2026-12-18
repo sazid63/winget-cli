@@ -369,6 +369,12 @@ namespace AppInstaller::Utility
 
         std::string currentUrl = url;
         wil::unique_hinternet urlFile;
+        // Keep the output alive until the async context has closed the request.
+        constexpr DWORD bufferSize = 1024 * 1024; // 1MB
+        auto buffer = std::make_unique<BYTE[]>(bufferSize);
+        INTERNET_BUFFERSA readBuffer{};
+        readBuffer.dwStructSize = sizeof(readBuffer);
+        readBuffer.lpvBuffer = buffer.get();
         WinINetAsyncContext asyncContext{ session, urlFile };
         const DWORD_PTR requestContext = reinterpret_cast<DWORD_PTR>(&asyncContext);
         DWORD requestStatus = 0;
@@ -469,9 +475,6 @@ namespace AppInstaller::Utility
         // Setup hash engine
         SHA256 hashEngine;
 
-        const int bufferSize = 1024 * 1024; // 1MB
-        auto buffer = std::make_unique<BYTE[]>(bufferSize);
-
         DWORD bytesRead = 0;
         LONGLONG bytesDownloaded = 0;
 
@@ -483,16 +486,36 @@ namespace AppInstaller::Utility
                 return {};
             }
 
-            // The receive callback refreshes the deadline even while this read is pending.
-            asyncContext.Reset();
-            if (!InternetReadFile(urlFile.get(), buffer.get(), bufferSize, &bytesRead))
+            // Do not wait for WinINet to fill the buffer on a slow connection.
+            // An asynchronous completion without bytes is not EOF; try again.
+            for (;;)
             {
+                if (progress.IsCancelledBy(CancelReason::Any))
+                {
+                    AICLI_LOG(Core, Info, << "Download cancelled.");
+                    return {};
+                }
+
+                readBuffer.dwBufferLength = bufferSize;
+                asyncContext.Reset();
+                if (InternetReadFileExA(urlFile.get(), &readBuffer, IRF_ASYNC | IRF_NO_WAIT, 0))
+                {
+                    break;
+                }
+
                 if (!asyncContext.WaitForCompletion(GetLastError(), progress))
                 {
                     AICLI_LOG(Core, Info, << "Download cancelled.");
                     return {};
                 }
+
+                if (readBuffer.dwBufferLength != 0)
+                {
+                    break;
+                }
             }
+
+            bytesRead = readBuffer.dwBufferLength;
 
             hashEngine.Add(buffer.get(), bytesRead);
 
