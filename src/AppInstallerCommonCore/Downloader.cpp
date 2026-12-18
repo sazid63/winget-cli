@@ -483,23 +483,9 @@ namespace AppInstaller::Utility
                 return {};
             }
 
-            DWORD bytesAvailable = 0;
+            // The receive callback refreshes the deadline even while this read is pending.
             asyncContext.Reset();
-            if (!InternetQueryDataAvailable(urlFile.get(), &bytesAvailable, 0, 0))
-            {
-                if (!asyncContext.WaitForCompletion(GetLastError(), progress))
-                {
-                    AICLI_LOG(Core, Info, << "Download cancelled.");
-                    return {};
-                }
-            }
-
-            const DWORD bytesToRead = bytesAvailable > 0
-                ? std::min<DWORD>(bytesAvailable, static_cast<DWORD>(bufferSize))
-                : static_cast<DWORD>(bufferSize);
-
-            asyncContext.Reset();
-            if (!InternetReadFile(urlFile.get(), buffer.get(), bytesToRead, &bytesRead))
+            if (!InternetReadFile(urlFile.get(), buffer.get(), bufferSize, &bytesRead))
             {
                 if (!asyncContext.WaitForCompletion(GetLastError(), progress))
                 {
