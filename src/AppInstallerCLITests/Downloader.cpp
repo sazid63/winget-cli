@@ -962,6 +962,31 @@ TEST_CASE("WinINetInstallerNoProgressTimeout", "[Downloader]")
             REQUIRE(downloadedContent.str() == expectedContent);
         }
     }
+
+    SECTION("WinINet preserves the bytes and hash when a response crosses the buffer boundary")
+    {
+        const ScopedWinINetNoProgressTimeout timeout{ 3s };
+        const std::string expectedContent = std::string(1024 * 1024, 'a') +
+            std::string(1024 * 1024, 'b') + std::string(137, 'c');
+
+        LoopbackHttpServer server([&](const auto& request)
+            {
+                LoopbackHttpServer::Send(request, "HTTP/1.1 200 OK\r\nContent-Length: " +
+                    std::to_string(expectedContent.size()) + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+                LoopbackHttpServer::Send(request, expectedContent);
+                return std::string{};
+            });
+
+        ProgressCallback callback;
+        auto result = Download(server.Url("127.0.0.1", "/large"), tempFile.GetPath(), DownloadType::Installer, callback);
+
+        REQUIRE(result.SizeInBytes == expectedContent.size());
+        REQUIRE(SHA256::AreEqual(SHA256::ComputeHash(expectedContent), result.Sha256Hash));
+        std::ifstream file(tempFile.GetPath(), std::ios::binary);
+        std::ostringstream downloadedContent;
+        downloadedContent << file.rdbuf();
+        REQUIRE(downloadedContent.str() == expectedContent);
+    }
 }
 
 TEST_CASE("AuthenticatedDownloadRedirectHttpsTransport", "[Downloader][.LocalhostWebServer]")

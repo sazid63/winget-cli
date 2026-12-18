@@ -489,17 +489,26 @@ namespace AppInstaller::Utility
             // Drain available data in bulk without waiting to fill the buffer.
             readBuffer.dwBufferLength = bufferSize;
             asyncContext.Reset();
-            if (!InternetReadFileExA(urlFile.get(), &readBuffer, IRF_ASYNC | IRF_NO_WAIT, 0) &&
-                !asyncContext.WaitForCompletion(GetLastError(), progress))
+            if (InternetReadFileExA(urlFile.get(), &readBuffer, IRF_ASYNC | IRF_NO_WAIT, 0))
             {
-                AICLI_LOG(Core, Info, << "Download cancelled.");
-                return {};
+                bytesRead = readBuffer.dwBufferLength;
+            }
+            else
+            {
+                if (!asyncContext.WaitForCompletion(GetLastError(), progress))
+                {
+                    AICLI_LOG(Core, Info, << "Download cancelled.");
+                    return {};
+                }
+
+                // The asynchronous completion can leave the requested length unchanged.
+                // Do not treat it as a byte count; use a regular one-byte read below.
+                bytesRead = 0;
             }
 
-            bytesRead = readBuffer.dwBufferLength;
             if (bytesRead == 0)
             {
-                // A nonwaiting read can return zero while the response is still open.
+                // A read that does not wait can return zero while the response is still open.
                 // Wait for one byte or EOF so progress and cancellation are measured
                 // without waiting for an entire buffer or polling an empty stream.
                 asyncContext.Reset();
